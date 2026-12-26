@@ -1,0 +1,59 @@
+# Makes the two replacement certificates for pkix/cert_test.go with certstrap
+# itself, built from the upstream commit named below. Not part of the fix branch.
+name: make-certs
+on:
+  push:
+    branches: [proof-test-certs-2027]
+    paths: [.github/workflows/make-certs.yml]
+permissions:
+  contents: read
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: square/certstrap
+          ref: f0b52e9b1548b6113f2c5a4587933a665c5a4774
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build certstrap from this commit
+        run: |
+          go version
+          go build -o certstrap .
+          ./certstrap --version
+      - name: make the two certificates
+        run: |
+          set -x
+          # the CA key that is already in the tests (rsaPrivKeyAuthPEM)
+          sed -n '/rsaPrivKeyAuthPEM = `/,/^-----END RSA PRIVATE KEY-----/p' pkix/key_test.go | sed '1s/.*`//' > ca.key
+          ./certstrap init --c "USA" -o "etcd-ca" --ou "CA" --cn "CA" --key ca.key --expires "100 years" --passphrase ""
+          ./certstrap request-cert --c "USA" -o "etcd-ca" --ou "host1" --cn "host1" --passphrase ""
+          ./certstrap sign host1 --CA CA --expires "100 years"
+          ls -l out
+      - name: show them
+        run: |
+          date -u
+          for f in out/CA.crt out/host1.crt; do
+            echo "== $f"
+            openssl x509 -in "$f" -noout -subject -issuer -serial -dates -fingerprint -sha256
+            openssl x509 -in "$f" -noout -text | sed -n '/X509v3 extensions/,/Signature Algorithm/p'
+            openssl x509 -in "$f" -noout -text | grep -E 'Public-Key|Signature Algorithm' | sort -u
+          done
+          openssl verify -CAfile out/CA.crt out/host1.crt
+          echo "CA certificate key equals rsaPrivKeyAuthPEM:"
+          cmp <(openssl pkey -in ca.key -pubout) <(openssl x509 -in out/CA.crt -noout -pubkey) && echo yes
+          cmp ca.key out/CA.key && echo "out/CA.key is the same file as ca.key"
+          cat out/CA.crt out/host1.crt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: new-certs
+          path: |
+            out/CA.crt
+            out/host1.crt
