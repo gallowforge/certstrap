@@ -1,0 +1,80 @@
+# Runs the certstrap tests with the runner clock moved, for the present
+# pkix/cert_test.go and for the one with the renewed certificates.
+# Not part of the fix branch.
+name: proof
+on:
+  push:
+    branches: [proof-test-certs-2027]
+    paths: [.github/workflows/proof.yml, run-cell.sh, clock/**]
+permissions:
+  contents: read
+jobs:
+  clock:
+    name: ${{ matrix.tree.name }}, run ${{ matrix.rep }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2]
+        tree:
+          - { name: present, ref: f0b52e9b1548b6113f2c5a4587933a665c5a4774, repo: square/certstrap }
+          - { name: fix, ref: ae19b7cbc3734ba1f5ca1c44ca62ad002bdf9728, repo: gallowforge/certstrap }
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.tree.repo }}
+          ref: ${{ matrix.tree.ref }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache: false
+      - name: compile everything with the real clock
+        run: |
+          go version
+          (cd clock && go build -o ../clockbin .)
+          ./clockbin
+          cd src
+          git log -1 --format='%H %s'
+          sha256sum pkix/cert_test.go
+          go mod download
+          go test -c -o ../tb/ ./...
+          go build -o . ./...
+          go test -c -tags=integration -o ../tbi/ ./tests/
+          ls -l ../tb ../tbi certstrap
+      - name: the certificates in pkix/cert_test.go
+        run: |
+          cd src
+          for c in certAuthPEM certHostPEM; do
+            sed -n "/\t$c = \`/,/^-----END CERTIFICATE-----/p" pkix/cert_test.go | sed '1s/.*`//' > "/tmp/$c.pem"
+            echo "== $c"
+            openssl x509 -in "/tmp/$c.pem" -noout -subject -serial -dates
+          done
+      - name: clock today
+        run: ./run-cell.sh now today out
+      - name: clock 2027-01-02 12:00 UTC
+        run: ./run-cell.sh "2027-01-02 12:00:00" 2027-01-02 out
+      - name: clock 2027-01-03 12:00 UTC
+        run: ./run-cell.sh "2027-01-03 12:00:00" 2027-01-03 out
+      - name: clock 2040-01-01 12:00 UTC
+        run: ./run-cell.sh "2040-01-01 12:00:00" 2040-01-01 out
+      - name: summary
+        if: always()
+        run: |
+          date -u
+          cat out/results.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.tree.name }}-run${{ matrix.rep }}
+          path: out
+      - name: fail the job if a test failed
+        run: |
+          ! grep -q -v 'fail=0 exit=0' out/results.txt
